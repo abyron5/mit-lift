@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MIT Lift">
+<meta name="theme-color" content="#A31F34">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>MIT Lift</title>
+<!--
+  MIT Sport Performance athlete workout page.
+
+  Reads one program from its Google Sheet: the hidden APP tab the program build writes
+  (export_program.app_cells), which holds the program as JSON in text cells. The sheet only has to
+  be shared "Anyone with the link can view"; no sign-in, no server, no athlete data anywhere.
+  Weights are worked out here from maxes the athlete types, kept on this phone only.
+
+    ?team=football                    the team's current program, looked up in the link-shared sheet
+                                      "MIT Lift - current programs" (REGISTRY below): column A the
+                                      team word, column C the program's sheet id. A new program
+                                      version only changes that row, so players' links never change.
+    ?sheet=<Google Sheet file id>     one program directly
+    ?gviz=<url>                       read a saved gviz response instead (testing)
+
+  Weight = ROUND(max x %, 0) as the sheet: nearest pound, half up, after rounding the product to 9
+  places as Excel's 15-digit arithmetic does (150 x 0.55 = 82.5 -> 83). Same as export_program.weight.
+-->
+<style>
+:root {
+  --red: #A31F34; --red-ink: #fff; --bg: #f4f4f5; --card: #fff; --ink: #18181b; --quiet: #63636b;
+  --line: #e4e4e7; --chip: #f1f1f3; --good: #0f7b3f; --warn: #a15c00; --accent-soft: #f7e8eb;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f0f11; --card: #1b1b1f; --ink: #f4f4f5; --quiet: #a1a1aa; --line: #2e2e33;
+          --chip: #26262b; --accent-soft: #3a1820; --good: #4ade80; --warn: #fbbf24; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
+button { font: inherit; color: inherit; }
+header { position: sticky; top: 0; z-index: 5; background: var(--red); color: var(--red-ink);
+         padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; }
+.toprow { display: flex; align-items: center; gap: 10px; }
+.toprow h1 { font-size: 17px; margin: 0; flex: 1; line-height: 1.2; }
+.toprow h1 small { display: block; font-size: 12px; font-weight: 500; opacity: .85; margin-top: 2px; }
+.hbtn { background: rgba(255,255,255,.16); border: 0; border-radius: 10px; padding: 8px 12px;
+        color: #fff; font-size: 14px; font-weight: 600; }
+.weeks, .days { display: flex; gap: 8px; overflow-x: auto; padding: 10px 16px 0; scrollbar-width: none; }
+.weeks::-webkit-scrollbar, .days::-webkit-scrollbar { display: none; }
+.wk { flex: none; border: 0; border-radius: 999px; padding: 7px 14px; background: rgba(255,255,255,.16);
+      color: #fff; font-size: 14px; font-weight: 600; }
+.wk.on { background: #fff; color: var(--red); }
+.days { padding: 12px 16px 2px; background: var(--bg); }
+.day { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 12px;
+       padding: 8px 12px; text-align: left; min-width: 118px; }
+.day b { display: block; font-size: 13px; }
+.day span { font-size: 12px; color: var(--quiet); }
+.day.on { border-color: var(--red); box-shadow: 0 0 0 1px var(--red) inset; }
+.day .today { color: var(--red); font-weight: 700; }
+main { padding: 8px 16px calc(env(safe-area-inset-bottom) + 28px); max-width: 640px; margin: 0 auto; }
+.sess h2 { font-size: 20px; margin: 10px 0 2px; }
+.sess .sub { color: var(--quiet); font-size: 13px; margin-bottom: 4px; white-space: pre-line; }
+.banner { background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; font-size: 13px; margin: 10px 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin: 10px 0; }
+.card.joined { margin-top: -6px; border-top-left-radius: 6px; border-top-right-radius: 6px; }
+.card.joins { border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }
+.ex { display: flex; gap: 12px; align-items: flex-start; }
+.num { flex: none; min-width: 34px; height: 34px; border-radius: 10px; background: var(--red); color: #fff;
+       display: grid; place-items: center; font-weight: 700; font-size: 14px; padding: 0 6px; }
+.name { flex: 1; min-width: 0; }
+.name b { display: block; font-size: 16px; line-height: 1.25; }
+.name .cue { font-size: 13px; color: var(--quiet); margin-top: 3px; line-height: 1.35; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { background: var(--chip); border-radius: 8px; padding: 4px 8px; font-size: 12px; font-weight: 600; }
+.chip.speed { color: var(--good); }
+a.chip { color: var(--red); text-decoration: none; }
+@media (prefers-color-scheme: dark) { a.chip { color: #ff8197; } }
+table.sets { width: 100%; border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.sets td { padding: 7px 4px; border-top: 1px solid var(--line); font-size: 15px; }
+.sets td.n { color: var(--quiet); width: 52px; font-size: 13px; }
+.sets td.lb { text-align: right; font-weight: 700; font-size: 17px; }
+.sets td.lb small { font-weight: 500; font-size: 12px; color: var(--quiet); }
+.sets td.pc { color: var(--quiet); text-align: right; width: 64px; font-size: 13px; }
+.nomax { font-size: 12px; color: var(--warn); margin-top: 8px; }
+.notes details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.notes summary { font-weight: 700; font-size: 14px; }
+.notes p { font-size: 14px; line-height: 1.45; margin: 8px 0 2px; white-space: pre-line; }
+.foot { color: var(--quiet); font-size: 12px; text-align: center; margin: 20px 0 0; }
+.msg { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-top: 20px; }
+.msg.err { border-color: var(--red); }
+dialog { border: 0; border-radius: 18px; padding: 0; width: min(420px, calc(100vw - 24px));
+         background: var(--card); color: var(--ink); }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.dlg { padding: 18px; }
+.dlg h3 { margin: 0 0 4px; }
+.dlg p { color: var(--quiet); font-size: 13px; margin: 0 0 12px; }
+.field { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.field label { flex: 1; font-weight: 600; font-size: 15px; }
+.field label small { display: block; font-weight: 400; color: var(--quiet); font-size: 12px; }
+.field input { width: 110px; font-size: 18px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+               background: var(--bg); color: var(--ink); text-align: right; }
+.dlg .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+.btn { border: 0; border-radius: 12px; padding: 10px 16px; font-weight: 700; background: var(--chip); }
+.btn.primary { background: var(--red); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="toprow">
+    <h1 id="title">MIT Lift<small id="subtitle">Loading the program…</small></h1>
+    <button class="hbtn" id="maxBtn" hidden>My maxes</button>
+  </div>
+  <div class="weeks" id="weeks"></div>
+</header>
+<div class="days" id="days"></div>
+<main id="main"></main>
+
+<dialog id="maxDlg"><form method="dialog" class="dlg" id="maxForm"></form></dialog>
+
+<script>
+'use strict';
+const params = new URLSearchParams(location.search);
+const REGISTRY = '1KV1QLfMgADVESLswJMxRzS8gOdKT7qEaL0g2KnNDT_o';   // MIT Lift - current programs
+const TEAM = (params.get('team') || '').trim().toLowerCase();
+const GVIZ = params.get('gviz');
+let SHEET = params.get('sheet');
+const KEY = 'mitlift:' + (TEAM ? 'team:' + TEAM : (SHEET || GVIZ || 'none'));
+const MAXES = 'mitlift:maxes';                  // the athlete's own maxes, this phone only
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+let P = null, state = {week: null, i: null};
+
+// ---------------------------------------------------------------- loading
+function gvizUrl() {
+  if (GVIZ) return GVIZ;
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(SHEET)}/gviz/tq?tqx=out:json&sheet=APP&headers=1`;
+}
+const gvizTable = text => {
+  const r = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  if (r.status === 'error') throw new Error((r.errors || []).map(e => e.detailed_message || e.message).join('; ') || 'the sheet refused');
+  return r.table;
+};
+// The team's current program: row of the registry whose column A is the team word, sheet id in C.
+async function sheetForTeam(team) {
+  const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1`, {cache: 'no-store'});
+  if (!res.ok) throw new Error('the program list answered ' + res.status);
+  const cell = (row, i) => String((row.c && row.c[i] && (row.c[i].v ?? row.c[i].f)) || '').trim();
+  const row = (gvizTable(await res.text()).rows || []).find(r => cell(r, 0).toLowerCase() === team);
+  if (!row || !/^[\w-]{20,}$/.test(cell(row, 2))) throw new Error(`there is no current program for "${team}"`);
+  return cell(row, 2);
+}
+function parseGviz(text) {
+  const r = {table: gvizTable(text)};
+  // A1 is the header; each row after it is one '|'-led piece of the program's JSON. Google answers
+  // with the FIRST tab when there is no APP tab, so the header is checked before anything is read.
+  const head = String((r.table.cols && r.table.cols[0] && r.table.cols[0].label) || '');
+  if (!head.startsWith('APP DATA')) throw new Error('this sheet has no app data (build it again with the current Workout Builder)');
+  const parts = (r.table.rows || []).map(row => (row.c && row.c[0] && (row.c[0].v ?? row.c[0].f)) || '');
+  const body = parts.filter(Boolean).map(s => String(s).replace(/^\|/, '')).join('');
+  if (!body) throw new Error('this sheet has no app data (build it again with the current Workout Builder)');
+  const prog = JSON.parse(body);
+  if (prog.format !== 'tech-performance-program') throw new Error('not a program');
+  return prog;
+}
+async function load() {
+  if (!TEAM && !SHEET && !GVIZ) return showMsg('No program in this link.', 'Ask your coach for your team\'s link.', true);
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  if (cached) { P = cached.prog; render(`Offline copy from ${when(cached.at)}`); }
+  try {
+    if (TEAM) SHEET = await sheetForTeam(TEAM);
+    const res = await fetch(gvizUrl(), {cache: 'no-store'});
+    if (!res.ok) throw new Error('the sheet answered ' + res.status);
+    const prog = parseGviz(await res.text());
+    const changed = !cached || cached.prog.body_hash !== prog.body_hash;
+    localStorage.setItem(KEY, JSON.stringify({prog, at: Date.now()}));
+    P = prog;
+    if (changed) state = {week: null, i: null};
+    render(`Updated ${when(Date.now())}`);
+  } catch (err) {
+    const hint = /app data|not a program|no current program/.test(err.message) ? ' Ask your coach for your team\'s link.' : ' Check your connection and that the sheet is shared "Anyone with the link".';
+    if (!cached) showMsg('Could not load the program.', `${err.message[0].toUpperCase() + err.message.slice(1)}.${hint}`, true);
+    else render(`Offline copy from ${when(cached.at)} (could not refresh: ${err.message})`);
+  }
+}
+const when = t => new Date(t).toLocaleString([], {month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+function showMsg(head, text, err) {
+  $('#main').innerHTML = `<div class="msg ${err ? 'err' : ''}"><b>${esc(head)}</b><p>${esc(text)}</p></div>`;
+  $('#subtitle').textContent = '';
+}
+
+// ---------------------------------------------------------------- maxes and weights
+// 'FRONT SQUAT' -> 'Front squat'; body weight has no exercise name
+const liftName = d => d.source === 'bodyweight' ? 'Body weight'
+  : (d.exercise || d.label).toLowerCase().replace(/^\w/, c => c.toUpperCase());
+function myMaxes() { try { return JSON.parse(localStorage.getItem(MAXES) || '{}'); } catch (e) { return {}; } }
+function maxFor(key) {
+  const m = myMaxes(), def = P.maxes.find(x => x.key === key);
+  const inBounds = (v, b) => v != null && v !== '' && !isNaN(v) && (!b || (+v >= b[0] && +v <= b[1]));
+  if (def && inBounds(m[key], def.bounds_lb)) return {lb: +m[key], how: ''};
+  if (def && def.fallback && inBounds(m['fallback:' + key], def.fallback.bounds_lb))
+    return {lb: +m['fallback:' + key] * def.fallback.factor, how: 'from ' + def.fallback.exercise.toLowerCase()};
+  return null;                                            // no max: never 0
+}
+function weight(max, pct) {
+  if (max == null) return null;
+  if (Array.isArray(pct)) return `${weight(max, pct[0])} - ${weight(max, pct[1])}`;
+  return Math.floor(Number((max * pct).toFixed(9)) + 0.5);
+}
+// a velocity gets its unit; anything else (e.g. JUMP MAT) is shown as written
+const speedText = v => /\d/.test(v) && !/m\/s/i.test(v) ? `${v} m/s` : v;
+const pctText = p => Array.isArray(p) ? `${Math.round(p[0] * 100)}-${Math.round(p[1] * 100)}%` : `${Math.round(p * 100)}%`;
+
+// ---------------------------------------------------------------- picking the session
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const isToday = s => s.date_from && s.date_from <= today() && today() <= s.date_to;
+function defaultIndex() {
+  const S = P.sessions, t = today();
+  let i = S.findIndex(isToday);
+  if (i < 0) i = S.findIndex(s => s.date_from && s.date_from > t);
+  if (i < 0) i = S.length - 1;
+  return Math.max(i, 0);
+}
+const wkShort = w => (w.match(/\d+/) ? 'WK ' + w.match(/\d+/)[0] : w);
+const group = n => String(n).replace(/[A-Za-z]+$/, '');
+
+// ---------------------------------------------------------------- drawing
+function render(status) {
+  if (!P) return;
+  if (state.i == null) { state.i = defaultIndex(); state.week = P.sessions[state.i].week; }
+  const S = P.sessions, s = S[state.i];
+  const [team, ...rest] = P.title.split(/\s{2,}-\s{2,}|\s+-\s+/);
+  $('#title').innerHTML = `${esc(team)}<small>${esc(rest.join(' - ').split('·')[0].trim() || s.block)}</small>`;
+  $('#maxBtn').hidden = !P.maxes.length;
+  document.title = team;
+
+  const weeks = [...new Set(S.map(x => x.week))];
+  $('#weeks').innerHTML = weeks.map(w => `<button class="wk ${w === state.week ? 'on' : ''}" data-week="${esc(w)}">${esc(wkShort(w))}</button>`).join('');
+  $('#days').innerHTML = S.map((x, i) => x.week !== state.week ? '' :
+    `<button class="day ${i === state.i ? 'on' : ''}" data-i="${i}"><b>${esc(x.banner)}</b>
+      <span class="${isToday(x) ? 'today' : ''}">${isToday(x) ? 'Today · ' : ''}${esc(x.date_text || '')}</span></button>`).join('');
+
+  let h = `<section class="sess"><h2>${esc(s.banner)}</h2>
+    <div class="sub">${esc(s.week)} · ${esc(s.date_text || '')}\n${esc(s.block_label || s.block)}</div></section>`;
+  const loads = s.exercises.filter(e => e.kind === 'load');
+  const missing = [...new Set(loads.map(e => e.lift))].filter(k => !maxFor(k));
+  if (missing.length && loads.length) {
+    const labels = missing.map(k => { const d = P.maxes.find(m => m.key === k); return d ? liftName(d).toLowerCase() : k; });
+    h += `<div class="banner">Add your ${esc(labels.join(', '))} in <b>My maxes</b> to see your weights. Until then the sets show percentages.</div>`;
+  }
+  s.exercises.forEach((e, k) => {
+    const prev = s.exercises[k - 1], next = s.exercises[k + 1];
+    const joined = prev && group(prev.num) === group(e.num) && group(e.num) !== '0';
+    const joins = next && group(next.num) === group(e.num) && group(e.num) !== '0';
+    const [main, ...cue] = e.name.split(' - ');
+    h += `<article class="card ${joined ? 'joined' : ''} ${joins ? 'joins' : ''}"><div class="ex">
+      <div class="num">${esc(e.num)}</div><div class="name"><b>${esc(main)}</b>
+      ${cue.length ? `<div class="cue">${esc(cue.join(' - '))}</div>` : ''}
+      <div class="chips">${e.tempo && e.tempo !== '-' ? `<span class="chip">${esc(e.tempo)}</span>` : ''}
+        ${e.speed ? `<span class="chip speed">${esc(speedText(e.speed))}</span>` : ''}
+        ${e.video ? `<a class="chip" href="${esc(e.video)}" target="_blank" rel="noopener">▶ Video</a>` : ''}</div>
+      </div></div>`;
+    if (e.kind === 'load') {
+      const mx = maxFor(e.lift);
+      h += `<table class="sets">` + e.sets.map((st, n) => {
+        const w = weight(mx ? mx.lb : null, st.pct);
+        return `<tr><td class="n">Set ${n + 1}</td><td>${esc(st.reps)} ${String(st.reps).trim() === '1' ? 'rep' : 'reps'}</td>
+          <td class="pc">${esc(pctText(st.pct))}</td>
+          <td class="lb">${w == null ? '<small>—</small>' : `${esc(w)} <small>lb</small>`}</td></tr>`;
+      }).join('') + `</table>`;
+      if (mx && mx.how) h += `<div class="nomax">Using ${esc(Math.round(mx.lb))} lb (${esc(mx.how)}).</div>`;
+    } else {
+      const rows = (e.rows || []).filter(r => r.load || r.reps);
+      if (rows.length) h += `<table class="sets">` + rows.map(r =>
+        `<tr><td>${esc(r.reps || '')}</td><td class="lb">${esc(r.load || '')}</td></tr>`).join('') + `</table>`;
+    }
+    h += `</article>`;
+  });
+  if (P.notes && P.notes.length) {
+    h += `<section class="notes"><h2 style="font-size:16px;margin:22px 0 6px">Program notes</h2>` +
+      P.notes.map(n => `<details><summary>${esc(n.label)}</summary><p>${esc(n.text)}</p></details>`).join('') + `</section>`;
+  }
+  h += `<p class="foot">${esc(status || '')}<br>Program ${esc((P.body_hash || '').slice(0, 8))} · weights rounded to the nearest pound</p>`;
+  $('#main').innerHTML = h;
+}
+
+// ---------------------------------------------------------------- maxes dialog
+function openMaxes() {
+  const m = myMaxes();
+  let h = `<h3>My maxes</h3><p>Saved on this phone only. Use your most recent max.</p>`;
+  for (const d of P.maxes) {
+    const unit = d.source === 'bodyweight' ? 'lb' : 'one-rep max, lb';
+    h += `<div class="field"><label for="mx-${esc(d.key)}">${esc(liftName(d))}<small>${esc(unit)}</small></label>
+      <input id="mx-${esc(d.key)}" name="${esc(d.key)}" inputmode="decimal" value="${esc(m[d.key] ?? '')}"></div>`;
+    if (d.fallback) h += `<div class="field"><label for="fb-${esc(d.key)}">${esc(d.fallback.exercise.toLowerCase().replace(/^\w/, c => c.toUpperCase()))}
+      <small>only if you have no ${esc(liftName(d).toLowerCase())} max: ${Math.round(d.fallback.factor * 100)}% is used</small></label>
+      <input id="fb-${esc(d.key)}" name="fallback:${esc(d.key)}" inputmode="decimal" value="${esc(m['fallback:' + d.key] ?? '')}"></div>`;
+  }
+  h += `<div class="row"><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="save">Save</button></div>`;
+  $('#maxForm').innerHTML = h;
+  $('#maxDlg').showModal();
+}
+$('#maxDlg').addEventListener('close', () => {
+  if ($('#maxDlg').returnValue !== 'save') return;
+  const m = myMaxes();
+  for (const inp of $('#maxForm').querySelectorAll('input')) {
+    const v = inp.value.trim().replace(',', '.');
+    if (v === '' || isNaN(v)) delete m[inp.name]; else m[inp.name] = +v;
+  }
+  localStorage.setItem(MAXES, JSON.stringify(m));
+  render($('.foot') ? $('.foot').firstChild.textContent : '');
+});
+
+// ---------------------------------------------------------------- taps
+document.addEventListener('click', e => {
+  const w = e.target.closest('[data-week]'), d = e.target.closest('[data-i]');
+  if (w) { state.week = w.dataset.week; state.i = P.sessions.findIndex(s => s.week === state.week); }
+  else if (d) state.i = +d.dataset.i;
+  else if (e.target.closest('#maxBtn')) return openMaxes();
+  else return;
+  render($('.foot') ? $('.foot').firstChild.textContent : '');
+  window.scrollTo({top: 0});
+});
+load();
+</script>
+</body>
+</html>
