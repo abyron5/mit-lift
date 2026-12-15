@@ -54,6 +54,12 @@ header { position: sticky; top: 0; z-index: 5; background: var(--red); color: va
 .wk { flex: none; border: 0; border-radius: 999px; padding: 7px 14px; background: rgba(255,255,255,.16);
       color: #fff; font-size: 14px; font-weight: 600; }
 .wk.on { background: #fff; color: var(--red); }
+.progs { display: flex; gap: 6px; overflow-x: auto; padding: 10px 16px 0; scrollbar-width: none; }
+.progs::-webkit-scrollbar { display: none; }
+.pg { flex: none; border: 1px solid rgba(255,255,255,.45); background: transparent; color: #fff; border-radius: 8px;
+      padding: 5px 10px; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.pg.on { background: rgba(255,255,255,.22); border-color: #fff; }
+.pg small { font-weight: 500; opacity: .85; margin-left: 4px; }
 .days { padding: 12px 16px 2px; background: var(--bg); }
 .day { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 12px;
        padding: 8px 12px; text-align: left; min-width: 118px; }
@@ -130,6 +136,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <h1 id="title">MIT Lift<small id="subtitle">Loading the program…</small></h1>
     <button class="hbtn" id="maxBtn" hidden>My maxes</button>
   </div>
+  <div class="progs" id="progs" hidden></div>
   <div class="weeks" id="weeks"></div>
 </header>
 <div class="days" id="days"></div>
@@ -149,22 +156,26 @@ const KEY = 'mitlift:' + (TEAM ? 'team:' + TEAM : (SHEET || GVIZ || 'none'));
 const MAXES = 'mitlift:maxes';                  // the athlete's own maxes, this phone only
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-let P = null, state = {week: null, i: null};
+// A team can have several programs (this week's block and the next one): PROGS, sorted by start
+// date; P is the one on screen. The page opens the one whose dates include today, else the next.
+let PROGS = [], P = null, state = {prog: null, week: null, i: null};
 
 // ---------------------------------------------------------------- loading
-function gvizUrl() {
+function gvizUrl(id) {
   if (GVIZ) return GVIZ;
-  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(SHEET)}/gviz/tq?tqx=out:json&sheet=APP&headers=1`;
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/gviz/tq?tqx=out:json&sheet=APP&headers=1`;
 }
 const gvizTable = text => {
   const r = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
   if (r.status === 'error') throw new Error((r.errors || []).map(e => e.detailed_message || e.message).join('; ') || 'the sheet refused');
   return r.table;
 };
-// The team's current program: row of the registry whose column A is the team word, sheet id in C.
+// The team's programs: every row of the registry whose column A is the team word, sheet id in C.
 // Movement prep routines: the MOVEMENT PREP tab of the same registry. Each row is one exercise of a
-// routine: SET | ROUTINE | DAYS ("1,4") | # | EXERCISE | DOSE | VIDEO. The team's row names its SET;
-// all programs use the same movement prep [COACH], so no SET (or a ?sheet= link) means the first SET.
+// routine: SET | ROUTINE | DAYS ("1,4") | # | EXERCISE | DOSE | VIDEO | FOCUS (UPPER / LOWER). The
+// team's row names its SET; all programs use the same movement prep [COACH], so no SET (or a
+// ?sheet= link) means the first SET. A day gets the routine of its focus (from "DAY 1 - LOWER"),
+// else the routine whose DAYS hold its day number.
 let PREP = null;
 async function prepRoutines(set) {
   const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent('MOVEMENT PREP')}`, {cache: 'no-store'});
@@ -176,21 +187,38 @@ async function prepRoutines(set) {
   for (const r of rows) {
     if (cell(r, 0).toLowerCase() !== String(set).toLowerCase()) continue;
     let rt = out.find(x => x.label === cell(r, 1));
-    if (!rt) out.push(rt = {label: cell(r, 1), days: cell(r, 2).split(/[^\d]+/).filter(Boolean).map(Number), items: []});
+    if (!rt) out.push(rt = {label: cell(r, 1), days: cell(r, 2).split(/[^\d]+/).filter(Boolean).map(Number),
+                            focus: cell(r, 7).toUpperCase(), items: []});
     rt.items.push({num: cell(r, 3), name: cell(r, 4), dose: cell(r, 5), video: cell(r, 6)});
   }
   return out.length ? out : null;
 }
 const dayNo = s => +((String(s.banner || '').match(/^\s*DAY\s*(\d+)/i) || [])[1] || 0);
-const routineFor = s => (PREP || []).find(r => r.days.includes(dayNo(s))) || null;
+const focusOf = s => /\bUPPER\b/i.test(s.banner || '') ? 'UPPER' : /\bLOWER\b/i.test(s.banner || '') ? 'LOWER' : '';
+const routineFor = s => (PREP || []).find(r => focusOf(s) && r.focus === focusOf(s))
+  || (PREP || []).find(r => r.days.includes(dayNo(s))) || null;
 const isPrep = e => /^MOVEMENT PREP\b/i.test(e.name);
-async function sheetForTeam(team) {
+async function sheetsForTeam(team) {
   const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1`, {cache: 'no-store'});
   if (!res.ok) throw new Error('the program list answered ' + res.status);
   const cell = (row, i) => String((row.c && row.c[i] && (row.c[i].v ?? row.c[i].f)) || '').trim();
-  const row = (gvizTable(await res.text()).rows || []).find(r => cell(r, 0).toLowerCase() === team);
-  if (!row || !/^[\w-]{20,}$/.test(cell(row, 2))) throw new Error(`there is no current program for "${team}"`);
-  return {id: cell(row, 2), prepSet: cell(row, 4)};
+  const rows = (gvizTable(await res.text()).rows || [])
+    .filter(r => cell(r, 0).toLowerCase() === team && /^[\w-]{20,}$/.test(cell(r, 2)));
+  if (!rows.length) throw new Error(`there is no current program for "${team}"`);
+  return rows.map(r => ({id: cell(r, 2), prepSet: cell(r, 4)}));
+}
+async function fetchProgram(id) {
+  const res = await fetch(gvizUrl(id), {cache: 'no-store'});
+  if (!res.ok) throw new Error('the sheet answered ' + res.status);
+  return parseGviz(await res.text());
+}
+const byStart = (a, b) => String(a.starts_on || '').localeCompare(String(b.starts_on || ''));
+const hashes = list => list.map(x => x.body_hash).join(',');
+function defaultProg() {
+  const t = today();
+  let k = PROGS.findIndex(x => x.starts_on && x.starts_on <= t && t <= (x.ends_on || x.starts_on));
+  if (k < 0) k = PROGS.findIndex(x => x.starts_on && x.starts_on > t);
+  return k < 0 ? PROGS.length - 1 : k;
 }
 function parseGviz(text) {
   const r = {table: gvizTable(text)};
@@ -209,18 +237,19 @@ async function load() {
   if (!TEAM && !SHEET && !GVIZ) return showMsg('No program in this link.', 'Ask your coach for your team\'s link.', true);
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
-  if (cached) { P = cached.prog; PREP = cached.prep || null; render(`Offline copy from ${when(cached.at)}`); }
+  if (cached && !cached.progs && cached.prog) cached.progs = [cached.prog];      // older saved copy
+  if (cached) { PROGS = cached.progs; PREP = cached.prep || null; render(`Offline copy from ${when(cached.at)}`); }
   try {
-    let prepSet = '';
-    if (TEAM) ({id: SHEET, prepSet} = await sheetForTeam(TEAM));
+    const sheets = TEAM ? await sheetsForTeam(TEAM) : [{id: SHEET, prepSet: ''}];
+    const prepSet = (sheets.find(x => x.prepSet) || {}).prepSet || '';
     try { PREP = await prepRoutines(prepSet); } catch (e) { PREP = cached ? cached.prep || null : null; }
-    const res = await fetch(gvizUrl(), {cache: 'no-store'});
-    if (!res.ok) throw new Error('the sheet answered ' + res.status);
-    const prog = parseGviz(await res.text());
-    const changed = !cached || cached.prog.body_hash !== prog.body_hash;
-    localStorage.setItem(KEY, JSON.stringify({prog, at: Date.now(), prep: PREP}));
-    P = prog;
-    if (changed) state = {week: null, i: null};
+    const got = await Promise.allSettled(sheets.map(x => fetchProgram(x.id)));
+    const progs = got.filter(g => g.status === 'fulfilled').map(g => g.value).sort(byStart);
+    if (!progs.length) throw got[0].reason;                  // none loaded: say why the first failed
+    const changed = !cached || hashes(cached.progs) !== hashes(progs);
+    localStorage.setItem(KEY, JSON.stringify({progs, at: Date.now(), prep: PREP}));
+    PROGS = progs;
+    if (changed) state = {prog: null, week: null, i: null};
     render(`Updated ${when(Date.now())}`);
   } catch (err) {
     const hint = /app data|not a program|no current program/.test(err.message) ? ' Ask your coach for your team\'s link.' : ' Check your connection and that the sheet is shared "Anyone with the link".';
@@ -270,8 +299,16 @@ const wkShort = w => (w.match(/\d+/) ? 'WK ' + w.match(/\d+/)[0] : w);
 const group = n => String(n).replace(/[A-Za-z]+$/, '');
 
 // ---------------------------------------------------------------- drawing
+const progName = x => (x.title.split(/\s{2,}-\s{2,}|\s+-\s+/).slice(1).join(' - ').split('·')[0].trim() || x.title);
 function render(status) {
-  if (!P) return;
+  if (!PROGS.length) return;
+  if (state.prog == null || !PROGS[state.prog]) state = {prog: defaultProg(), week: null, i: null};
+  P = PROGS[state.prog];
+  $('#progs').hidden = PROGS.length < 2;
+  $('#progs').innerHTML = PROGS.length < 2 ? '' : PROGS.map((x, k) => {
+    const now = x.starts_on && x.starts_on <= today() && today() <= (x.ends_on || x.starts_on);
+    return `<button class="pg ${k === state.prog ? 'on' : ''}" data-prog="${k}">${esc(progName(x))}${now ? '<small>· now</small>' : ''}</button>`;
+  }).join('');
   if (state.i == null) { state.i = defaultIndex(); state.week = P.sessions[state.i].week; }
   const S = P.sessions, s = S[state.i];
   const [team, ...rest] = P.title.split(/\s{2,}-\s{2,}|\s+-\s+/);
@@ -375,8 +412,9 @@ $('#prepDlg').addEventListener('click', e => {
 
 // ---------------------------------------------------------------- taps
 document.addEventListener('click', e => {
-  const w = e.target.closest('[data-week]'), d = e.target.closest('[data-i]');
-  if (w) { state.week = w.dataset.week; state.i = P.sessions.findIndex(s => s.week === state.week); }
+  const w = e.target.closest('[data-week]'), d = e.target.closest('[data-i]'), pg = e.target.closest('[data-prog]');
+  if (pg) state = {prog: +pg.dataset.prog, week: null, i: null};
+  else if (w) { state.week = w.dataset.week; state.i = P.sessions.findIndex(s => s.week === state.week); }
   else if (d) state.i = +d.dataset.i;
   else if (e.target.closest('#maxBtn')) return openMaxes();
   else if (e.target.closest('[data-prep]') && !e.target.closest('a')) return openPrep(+e.target.closest('[data-prep]').dataset.prep);
