@@ -163,16 +163,18 @@ const gvizTable = text => {
 };
 // The team's current program: row of the registry whose column A is the team word, sheet id in C.
 // Movement prep routines: the MOVEMENT PREP tab of the same registry. Each row is one exercise of a
-// routine: SET | ROUTINE | DAYS ("1,4") | # | EXERCISE | DOSE | VIDEO. The team's row names its SET.
+// routine: SET | ROUTINE | DAYS ("1,4") | # | EXERCISE | DOSE | VIDEO. The team's row names its SET;
+// all programs use the same movement prep [COACH], so no SET (or a ?sheet= link) means the first SET.
 let PREP = null;
 async function prepRoutines(set) {
-  if (!set) return null;
   const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent('MOVEMENT PREP')}`, {cache: 'no-store'});
   if (!res.ok) return null;
   const cell = (row, i) => String((row.c && row.c[i] && (row.c[i].v ?? row.c[i].f)) || '').trim();
+  const rows = (gvizTable(await res.text()).rows || []).filter(r => cell(r, 0) && cell(r, 4));
+  if (!set && rows.length) set = cell(rows[0], 0);
   const out = [];
-  for (const r of gvizTable(await res.text()).rows || []) {
-    if (cell(r, 0).toLowerCase() !== set.toLowerCase() || !cell(r, 4)) continue;
+  for (const r of rows) {
+    if (cell(r, 0).toLowerCase() !== String(set).toLowerCase()) continue;
     let rt = out.find(x => x.label === cell(r, 1));
     if (!rt) out.push(rt = {label: cell(r, 1), days: cell(r, 2).split(/[^\d]+/).filter(Boolean).map(Number), items: []});
     rt.items.push({num: cell(r, 3), name: cell(r, 4), dose: cell(r, 5), video: cell(r, 6)});
