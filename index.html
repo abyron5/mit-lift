@@ -103,6 +103,22 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .field label small { display: block; font-weight: 400; color: var(--quiet); font-size: 12px; }
 .field input { width: 110px; font-size: 18px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
                background: var(--bg); color: var(--ink); text-align: right; }
+.card.tap { cursor: pointer; }
+.card.tap:active { background: var(--chip); }
+.open { margin-left: auto; color: var(--red); font-weight: 700; font-size: 13px; white-space: nowrap; align-self: center; }
+@media (prefers-color-scheme: dark) { .open { color: #ff8197; } }
+#prepDlg { width: min(520px, calc(100vw - 16px)); max-height: calc(100dvh - 32px); }
+.prep-head { display: flex; align-items: center; gap: 10px; position: sticky; top: 0; background: var(--card);
+             padding: 16px 18px 10px; border-bottom: 1px solid var(--line); }
+.prep-head h3 { margin: 0; flex: 1; font-size: 17px; }
+.prep-list { padding: 4px 18px 18px; margin: 0; list-style: none; }
+.prep-list li { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.prep-list li:last-child { border-bottom: 0; }
+.prep-list .pn { flex: none; min-width: 30px; height: 30px; border-radius: 8px; background: var(--red); color: #fff;
+                 display: grid; place-items: center; font-weight: 700; font-size: 12px; padding: 0 4px; }
+.prep-list .px { flex: 1; min-width: 0; }
+.prep-list .px b { display: block; font-size: 15px; line-height: 1.25; }
+.prep-list .px span { font-size: 13px; color: var(--quiet); }
 .dlg .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
 .btn { border: 0; border-radius: 12px; padding: 10px 16px; font-weight: 700; background: var(--chip); }
 .btn.primary { background: var(--red); color: #fff; }
@@ -119,6 +135,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 <div class="days" id="days"></div>
 <main id="main"></main>
 
+<dialog id="prepDlg"></dialog>
 <dialog id="maxDlg"><form method="dialog" class="dlg" id="maxForm"></form></dialog>
 
 <script>
@@ -145,13 +162,33 @@ const gvizTable = text => {
   return r.table;
 };
 // The team's current program: row of the registry whose column A is the team word, sheet id in C.
+// Movement prep routines: the MOVEMENT PREP tab of the same registry. Each row is one exercise of a
+// routine: SET | ROUTINE | DAYS ("1,4") | # | EXERCISE | DOSE | VIDEO. The team's row names its SET.
+let PREP = null;
+async function prepRoutines(set) {
+  if (!set) return null;
+  const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent('MOVEMENT PREP')}`, {cache: 'no-store'});
+  if (!res.ok) return null;
+  const cell = (row, i) => String((row.c && row.c[i] && (row.c[i].v ?? row.c[i].f)) || '').trim();
+  const out = [];
+  for (const r of gvizTable(await res.text()).rows || []) {
+    if (cell(r, 0).toLowerCase() !== set.toLowerCase() || !cell(r, 4)) continue;
+    let rt = out.find(x => x.label === cell(r, 1));
+    if (!rt) out.push(rt = {label: cell(r, 1), days: cell(r, 2).split(/[^\d]+/).filter(Boolean).map(Number), items: []});
+    rt.items.push({num: cell(r, 3), name: cell(r, 4), dose: cell(r, 5), video: cell(r, 6)});
+  }
+  return out.length ? out : null;
+}
+const dayNo = s => +((String(s.banner || '').match(/^\s*DAY\s*(\d+)/i) || [])[1] || 0);
+const routineFor = s => (PREP || []).find(r => r.days.includes(dayNo(s))) || null;
+const isPrep = e => /^MOVEMENT PREP\b/i.test(e.name);
 async function sheetForTeam(team) {
   const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1`, {cache: 'no-store'});
   if (!res.ok) throw new Error('the program list answered ' + res.status);
   const cell = (row, i) => String((row.c && row.c[i] && (row.c[i].v ?? row.c[i].f)) || '').trim();
   const row = (gvizTable(await res.text()).rows || []).find(r => cell(r, 0).toLowerCase() === team);
   if (!row || !/^[\w-]{20,}$/.test(cell(row, 2))) throw new Error(`there is no current program for "${team}"`);
-  return cell(row, 2);
+  return {id: cell(row, 2), prepSet: cell(row, 4)};
 }
 function parseGviz(text) {
   const r = {table: gvizTable(text)};
@@ -170,14 +207,16 @@ async function load() {
   if (!TEAM && !SHEET && !GVIZ) return showMsg('No program in this link.', 'Ask your coach for your team\'s link.', true);
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
-  if (cached) { P = cached.prog; render(`Offline copy from ${when(cached.at)}`); }
+  if (cached) { P = cached.prog; PREP = cached.prep || null; render(`Offline copy from ${when(cached.at)}`); }
   try {
-    if (TEAM) SHEET = await sheetForTeam(TEAM);
+    let prepSet = '';
+    if (TEAM) ({id: SHEET, prepSet} = await sheetForTeam(TEAM));
+    try { PREP = await prepRoutines(prepSet); } catch (e) { PREP = cached ? cached.prep || null : null; }
     const res = await fetch(gvizUrl(), {cache: 'no-store'});
     if (!res.ok) throw new Error('the sheet answered ' + res.status);
     const prog = parseGviz(await res.text());
     const changed = !cached || cached.prog.body_hash !== prog.body_hash;
-    localStorage.setItem(KEY, JSON.stringify({prog, at: Date.now()}));
+    localStorage.setItem(KEY, JSON.stringify({prog, at: Date.now(), prep: PREP}));
     P = prog;
     if (changed) state = {week: null, i: null};
     render(`Updated ${when(Date.now())}`);
@@ -257,13 +296,14 @@ function render(status) {
     const joined = prev && group(prev.num) === group(e.num) && group(e.num) !== '0';
     const joins = next && group(next.num) === group(e.num) && group(e.num) !== '0';
     const [main, ...cue] = e.name.split(' - ');
-    h += `<article class="card ${joined ? 'joined' : ''} ${joins ? 'joins' : ''}"><div class="ex">
+    const rt = isPrep(e) ? routineFor(s) : null;
+    h += `<article class="card ${joined ? 'joined' : ''} ${joins ? 'joins' : ''} ${rt ? 'tap' : ''}" ${rt ? `data-prep="${state.i}" role="button" tabindex="0"` : ''}><div class="ex">
       <div class="num">${esc(e.num)}</div><div class="name"><b>${esc(main)}</b>
       ${cue.length ? `<div class="cue">${esc(cue.join(' - '))}</div>` : ''}
       <div class="chips">${e.tempo && e.tempo !== '-' ? `<span class="chip">${esc(e.tempo)}</span>` : ''}
         ${e.speed ? `<span class="chip speed">${esc(speedText(e.speed))}</span>` : ''}
         ${e.video ? `<a class="chip" href="${esc(e.video)}" target="_blank" rel="noopener">▶ Video</a>` : ''}</div>
-      </div></div>`;
+      </div>${rt ? '<span class="open">Open ›</span>' : ''}</div>`;
     if (e.kind === 'load') {
       const mx = maxFor(e.lift);
       h += `<table class="sets">` + e.sets.map((st, n) => {
@@ -315,15 +355,36 @@ $('#maxDlg').addEventListener('close', () => {
   render($('.foot') ? $('.foot').firstChild.textContent : '');
 });
 
+// ---------------------------------------------------------------- movement prep
+function openPrep(i) {
+  const s = P.sessions[i], rt = routineFor(s);
+  if (!rt) return;
+  const link = v => /^https?:\/\//i.test(v) ? `<a class="chip" href="${esc(v)}" target="_blank" rel="noopener">▶ Video</a>` : '';
+  $('#prepDlg').innerHTML = `<div class="prep-head"><h3>${esc(rt.label)}</h3>
+      <button class="btn" id="prepClose" aria-label="Close">Done</button></div>
+    <ul class="prep-list">${rt.items.map(x => `<li><span class="pn">${esc(x.num)}</span>
+      <div class="px"><b>${esc(x.name)}</b><span>${esc(x.dose)}</span></div>${link(x.video)}</li>`).join('')}</ul>`;
+  $('#prepDlg').showModal();
+  $('#prepDlg').scrollTop = 0;
+}
+$('#prepDlg').addEventListener('click', e => {
+  if (e.target.id === 'prepClose' || e.target === $('#prepDlg')) $('#prepDlg').close();   // Done, or a tap outside
+});
+
 // ---------------------------------------------------------------- taps
 document.addEventListener('click', e => {
   const w = e.target.closest('[data-week]'), d = e.target.closest('[data-i]');
   if (w) { state.week = w.dataset.week; state.i = P.sessions.findIndex(s => s.week === state.week); }
   else if (d) state.i = +d.dataset.i;
   else if (e.target.closest('#maxBtn')) return openMaxes();
+  else if (e.target.closest('[data-prep]') && !e.target.closest('a')) return openPrep(+e.target.closest('[data-prep]').dataset.prep);
   else return;
   render($('.foot') ? $('.foot').firstChild.textContent : '');
   window.scrollTo({top: 0});
+});
+document.addEventListener('keydown', e => {
+  const c = e.target.closest && e.target.closest('[data-prep]');
+  if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPrep(+c.dataset.prep); }
 });
 load();
 </script>
