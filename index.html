@@ -281,7 +281,7 @@ function weight(max, pct) {
   if (Array.isArray(pct)) return `${weight(max, pct[0])} - ${weight(max, pct[1])}`;
   return Math.floor(Number((max * pct).toFixed(9)) + 0.5);
 }
-// a velocity gets its unit; anything else (e.g. JUMP MAT) is shown as written
+// a velocity gets its unit; anything else (e.g. VALD FORCEDECKS) is shown as written
 const speedText = v => /\d/.test(v) && !/m\/s/i.test(v) ? `${v} m/s` : v;
 const pctText = p => Array.isArray(p) ? `${Math.round(p[0] * 100)}-${Math.round(p[1] * 100)}%` : `${Math.round(p * 100)}%`;
 
