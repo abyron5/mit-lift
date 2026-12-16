@@ -107,6 +107,12 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .field { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
 .field label { flex: 1; font-weight: 600; font-size: 15px; }
 .field label small { display: block; font-weight: 400; color: var(--quiet); font-size: 12px; }
+.field select { flex: 1; font-size: 17px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+                background: var(--bg); color: var(--ink); max-width: 100%; }
+.who { display: block; margin: 4px 0 14px; }
+.who label { display: block; font-weight: 600; font-size: 15px; margin-bottom: 6px; }
+.who select { width: 100%; }
+.field input[readonly] { background: var(--chip); }
 .field input { width: 110px; font-size: 18px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
                background: var(--bg); color: var(--ink); text-align: right; }
 .card.tap { cursor: pointer; }
@@ -154,6 +160,7 @@ const GVIZ = params.get('gviz');
 let SHEET = params.get('sheet');
 const DAY = +(params.get('day') || 0);          // ?day=1: open that week's DAY 1, not today's/next session
 const KEY = 'mitlift:' + (TEAM ? 'team:' + TEAM : (SHEET || GVIZ || 'none'));
+const WHO = 'mitlift:athlete';                 // the name picked under My maxes (this phone)
 const MAXES = 'mitlift:maxes';                  // the athlete's own maxes, this phone only
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -193,6 +200,44 @@ async function prepRoutines(set) {
     rt.items.push({num: cell(r, 3), name: cell(r, 4), dose: cell(r, 5), video: cell(r, 6)});
   }
   return out.length ? out : null;
+}
+// Team maxes: the MAXES tab of the same registry, ATHLETE | TEAM | <exercise>... | AS OF, one row per
+// athlete (most recent tested max per lift, from Tech Performance). A player picks his name under
+// My maxes and the lifts the program uses fill in; body weight he still types. [COACH 2026-12-16]
+let ROSTER = null;
+async function teamMaxes(team) {
+  const res = await fetch(`https://docs.google.com/spreadsheets/d/${REGISTRY}/gviz/tq?tqx=out:json&headers=1&sheet=MAXES`, {cache: 'no-store'});
+  if (!res.ok) return null;
+  const t = gvizTable(await res.text());
+  const labels = (t.cols || []).map(c => String(c.label || '').trim().toUpperCase());
+  if (labels[0] !== 'ATHLETE') return null;
+  const out = [];
+  for (const r of t.rows || []) {
+    const c = i => r.c && r.c[i] ? r.c[i] : null;
+    const name = String((c(0) || {}).v || '').trim();
+    if (!name || String((c(1) || {}).v || '').trim().toLowerCase() !== team) continue;
+    const lifts = {};
+    labels.forEach((l, i) => { if (i > 1 && l !== 'AS OF' && c(i) && typeof c(i).v === 'number') lifts[l] = c(i).v; });
+    const asOf = labels.indexOf('AS OF');
+    out.push({name, lifts, asOf: asOf > 0 && c(asOf) ? String(c(asOf).f || c(asOf).v || '') : ''});
+  }
+  return out.length ? out : null;
+}
+// 'SMITH, JOHN' -> 'Smith, John', 'MCDONALD, AL' -> 'McDonald, Al'
+const nice = n => n.toLowerCase().replace(/(^|[\s,'-])(\w)/g, (m, a, b) => a + b.toUpperCase())
+  .replace(/\bMc(\w)/g, (m, c) => 'Mc' + c.toUpperCase());
+const allMaxDefs = () => { const seen = {}; for (const x of PROGS) for (const d of x.maxes || []) seen[d.key] = d; return Object.values(seen); };
+// The picked athlete's tested maxes into the saved maxes (lifts he has a number for; the rest stay).
+function applyAthlete(name) {
+  const a = (ROSTER || []).find(x => x.name === name);
+  if (!a) return false;
+  const m = myMaxes();
+  for (const d of allMaxDefs()) {
+    const v = d.exercise && a.lifts[String(d.exercise).toUpperCase()];
+    if (v != null) m[d.key] = v;
+  }
+  localStorage.setItem(MAXES, JSON.stringify(m));
+  return true;
 }
 const dayNo = s => +((String(s.banner || '').match(/^\s*DAY\s*(\d+)/i) || [])[1] || 0);
 const focusOf = s => /\bUPPER\b/i.test(s.banner || '') ? 'UPPER' : /\bLOWER\b/i.test(s.banner || '') ? 'LOWER' : '';
@@ -239,17 +284,19 @@ async function load() {
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
   if (cached && !cached.progs && cached.prog) cached.progs = [cached.prog];      // older saved copy
-  if (cached) { PROGS = cached.progs; PREP = cached.prep || null; render(`Offline copy from ${when(cached.at)}`); }
+  if (cached) { PROGS = cached.progs; PREP = cached.prep || null; ROSTER = cached.roster || null; render(`Offline copy from ${when(cached.at)}`); }
   try {
     const sheets = TEAM ? await sheetsForTeam(TEAM) : [{id: SHEET, prepSet: ''}];
     const prepSet = (sheets.find(x => x.prepSet) || {}).prepSet || '';
     try { PREP = await prepRoutines(prepSet); } catch (e) { PREP = cached ? cached.prep || null : null; }
+    if (TEAM) { try { ROSTER = await teamMaxes(TEAM); } catch (e) { ROSTER = cached ? cached.roster || null : null; } }
     const got = await Promise.allSettled(sheets.map(x => fetchProgram(x.id)));
     const progs = got.filter(g => g.status === 'fulfilled').map(g => g.value).sort(byStart);
     if (!progs.length) throw got[0].reason;                  // none loaded: say why the first failed
     const changed = !cached || hashes(cached.progs) !== hashes(progs);
-    localStorage.setItem(KEY, JSON.stringify({progs, at: Date.now(), prep: PREP}));
+    localStorage.setItem(KEY, JSON.stringify({progs, at: Date.now(), prep: PREP, roster: ROSTER}));
     PROGS = progs;
+    if (localStorage.getItem(WHO)) applyAthlete(localStorage.getItem(WHO));     // the coach's newest numbers
     if (changed) state = {prog: null, week: null, i: null};
     render(`Updated ${when(Date.now())}`);
   } catch (err) {
@@ -335,7 +382,8 @@ function render(status) {
   const missing = [...new Set(loads.map(e => e.lift))].filter(k => !maxFor(k));
   if (missing.length && loads.length) {
     const labels = missing.map(k => { const d = P.maxes.find(m => m.key === k); return d ? liftName(d).toLowerCase() : k; });
-    h += `<div class="banner">Add your ${esc(labels.join(', '))} in <b>My maxes</b> to see your weights. Until then the sets show percentages.</div>`;
+    const pick = ROSTER && !localStorage.getItem(WHO) ? 'Tap <b>My maxes</b> and pick your name' : `Add your ${esc(labels.join(', '))} in <b>My maxes</b>`;
+    h += `<div class="banner">${pick} to see your weights. Until then the sets show percentages.</div>`;
   }
   s.exercises.forEach((e, k) => {
     const prev = s.exercises[k - 1], next = s.exercises[k + 1];
@@ -376,23 +424,44 @@ function render(status) {
 
 // ---------------------------------------------------------------- maxes dialog
 function openMaxes() {
-  const m = myMaxes();
-  let h = `<h3>My maxes</h3><p>Saved on this phone only. Use your most recent max.</p>`;
+  const m = myMaxes(), who = localStorage.getItem(WHO) || '';
+  const a = (ROSTER || []).find(x => x.name === who);
+  let h = `<h3>My maxes</h3>`;
+  if (ROSTER) {
+    h += `<p>Pick your name: your most recent tested maxes fill in. Saved on this phone.</p>
+      <div class="who"><label for="who">Your name</label><select id="who" name="who">
+      <option value="">Not on the list (type my own)</option>
+      ${ROSTER.map(x => `<option value="${esc(x.name)}" ${x.name === who ? 'selected' : ''}>${esc(nice(x.name))}</option>`).join('')}
+      </select></div>`;
+  } else h += `<p>Saved on this phone only. Use your most recent max.</p>`;
+  const tested = d => a && d.exercise && a.lifts[String(d.exercise).toUpperCase()] != null;
   for (const d of P.maxes) {
     const unit = d.source === 'bodyweight' ? 'lb' : 'one-rep max, lb';
     h += `<div class="field"><label for="mx-${esc(d.key)}">${esc(liftName(d))}<small>${esc(unit)}</small></label>
-      <input id="mx-${esc(d.key)}" name="${esc(d.key)}" inputmode="decimal" value="${esc(m[d.key] ?? '')}"></div>`;
+      <input id="mx-${esc(d.key)}" name="${esc(d.key)}" data-ex="${esc(String(d.exercise || '').toUpperCase())}" inputmode="decimal"
+        value="${esc(tested(d) ? a.lifts[String(d.exercise).toUpperCase()] : (m[d.key] ?? ''))}" ${tested(d) ? 'readonly' : ''}></div>`;
     if (d.fallback) h += `<div class="field"><label for="fb-${esc(d.key)}">${esc(d.fallback.exercise.toLowerCase().replace(/^\w/, c => c.toUpperCase()))}
       <small>only if you have no ${esc(liftName(d).toLowerCase())} max: ${Math.round(d.fallback.factor * 100)}% is used</small></label>
       <input id="fb-${esc(d.key)}" name="fallback:${esc(d.key)}" inputmode="decimal" value="${esc(m['fallback:' + d.key] ?? '')}"></div>`;
   }
+  if (a && a.asOf) h += `<p>Tested maxes as of ${esc(a.asOf)}. Wrong? Tell your coach.</p>`;
   h += `<div class="row"><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="save">Save</button></div>`;
   $('#maxForm').innerHTML = h;
+  const sel = $('#who');
+  if (sel) sel.addEventListener('change', () => {          // fill in (or free up) the tested lifts at once
+    const b = ROSTER.find(x => x.name === sel.value);
+    for (const inp of $('#maxForm').querySelectorAll('input[data-ex]')) {
+      const v = b && inp.dataset.ex ? b.lifts[inp.dataset.ex] : null;
+      if (v != null) { inp.value = v; inp.readOnly = true; }
+      else { if (inp.readOnly) inp.value = ''; inp.readOnly = false; }
+    }
+  });
   $('#maxDlg').showModal();
 }
 $('#maxDlg').addEventListener('close', () => {
   if ($('#maxDlg').returnValue !== 'save') return;
-  const m = myMaxes();
+  const m = myMaxes(), sel = $('#who');
+  if (sel) { if (sel.value) localStorage.setItem(WHO, sel.value); else localStorage.removeItem(WHO); }
   for (const inp of $('#maxForm').querySelectorAll('input')) {
     const v = inp.value.trim().replace(',', '.');
     if (v === '' || isNaN(v)) delete m[inp.name]; else m[inp.name] = +v;
