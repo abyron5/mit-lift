@@ -152,6 +152,7 @@ const REGISTRY = '1KV1QLfMgADVESLswJMxRzS8gOdKT7qEaL0g2KnNDT_o';   // MIT Lift -
 const TEAM = (params.get('team') || '').trim().toLowerCase();
 const GVIZ = params.get('gviz');
 let SHEET = params.get('sheet');
+const DAY = +(params.get('day') || 0);          // ?day=1: open that week's DAY 1, not today's/next session
 const KEY = 'mitlift:' + (TEAM ? 'team:' + TEAM : (SHEET || GVIZ || 'none'));
 const MAXES = 'mitlift:maxes';                  // the athlete's own maxes, this phone only
 const $ = s => document.querySelector(s);
@@ -293,7 +294,13 @@ function defaultIndex() {
   let i = S.findIndex(isToday);
   if (i < 0) i = S.findIndex(s => s.date_from && s.date_from > t);
   if (i < 0) i = S.length - 1;
-  return Math.max(i, 0);
+  i = Math.max(i, 0);
+  // ?day=1 opens DAY 1 of that week instead (for a week the days were swapped). Only on first load.
+  if (DAY && S[i]) {
+    const j = S.findIndex(s => s.week === S[i].week && dayNo(s) === DAY);
+    if (j >= 0) i = j;
+  }
+  return i;
 }
 const wkShort = w => (w.match(/\d+/) ? 'WK ' + w.match(/\d+/)[0] : w);
 const group = n => String(n).replace(/[A-Za-z]+$/, '');
