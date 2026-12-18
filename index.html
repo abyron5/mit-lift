@@ -90,7 +90,14 @@ table.sets { width: 100%; border-collapse: collapse; margin-top: 10px; font-vari
 .sets td.n { color: var(--quiet); width: 52px; font-size: 13px; }
 .sets td.lb { text-align: right; font-weight: 700; font-size: 17px; }
 .sets td.lb small { font-weight: 500; font-size: 12px; color: var(--quiet); }
-.sets td.pc { color: var(--quiet); text-align: right; width: 64px; font-size: 13px; }
+.sets td.pc { color: var(--quiet); text-align: right; width: 44px; font-size: 13px; }
+.sets th { font-size: 10px; font-weight: 600; letter-spacing: .04em; color: var(--quiet); text-align: left; padding: 0 4px 4px; text-transform: uppercase; }
+.sets th.r { text-align: right; }
+.sets td.rp { white-space: nowrap; }
+.sets td.tp, .sets td.sp { font-size: 13px; white-space: nowrap; }
+.sets td.sp { color: var(--good); }
+.sets.wide td { padding: 7px 3px; }
+.sets.wide td.n { width: 22px; }
 .nomax { font-size: 12px; color: var(--warn); margin-top: 8px; }
 .notes details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
 .notes summary { font-weight: 700; font-size: 14px; }
@@ -331,6 +338,23 @@ function weight(max, pct) {
 }
 // a velocity gets its unit; anything else (e.g. VALD FORCEDECKS) is shown as written
 const speedText = v => /\d/.test(v) && !/m\/s/i.test(v) ? `${v} m/s` : v;
+// "SETS 1-3 1/0/X/0  SETS 4-6 0/3/X/1" -> the tempo of each of n sets; one tempo -> every set
+function setTempos(tempo, n) {
+  const t = String(tempo || '').replace(/[–—]/g, '-').trim();
+  if (!t || t === '-') return Array(n).fill('');
+  const T = String.raw`\d+\s*/\s*\d+\s*/\s*[\dX]+\s*/\s*\d+`;
+  const parts = [...t.toUpperCase().matchAll(new RegExp(String.raw`SETS?\s*(\d+(?:\s*[-,&]\s*\d+)*)\s*:?\s*(${T})`, 'g'))];
+  if (!parts.length) return Array(n).fill(t.replace(/\s+/g, ''));
+  const lead = t.toUpperCase().match(new RegExp(String.raw`^\s*(${T})`));
+  const out = Array(n).fill(lead ? lead[1].replace(/\s+/g, '') : '');
+  for (const [, sets, tv] of parts) for (const part of sets.split(/\s*[,&]\s*/)) {
+    const [a, b] = part.split('-').map(Number);
+    for (let i = a; i <= (b || a); i++) if (i >= 1 && i <= n) out[i - 1] = tv.replace(/\s+/g, '');
+  }
+  return out;
+}
+const repsText = r => /^\d/.test(String(r).trim()) ? `X${String(r).trim()}` : String(r);
+const setSpeedText = v => String(v).replace(/>=\s*/g, '≥').replace(/\s*-\s*/g, '-');
 const pctText = p => Array.isArray(p) ? `${Math.round(p[0] * 100)}-${Math.round(p[1] * 100)}%` : `${Math.round(p * 100)}%`;
 
 // ---------------------------------------------------------------- picking the session
@@ -394,15 +418,19 @@ function render(status) {
     h += `<article class="card ${joined ? 'joined' : ''} ${joins ? 'joins' : ''} ${rt ? 'tap' : ''}" ${rt ? `data-prep="${state.i}" role="button" tabindex="0"` : ''}><div class="ex">
       <div class="num">${esc(e.num)}</div><div class="name"><b>${esc(main)}</b>
       ${cue.length ? `<div class="cue">${esc(cue.join(' - '))}</div>` : ''}
-      <div class="chips">${e.tempo && e.tempo !== '-' ? `<span class="chip">${esc(e.tempo)}</span>` : ''}
-        ${e.speed ? `<span class="chip speed">${esc(speedText(e.speed))}</span>` : ''}
+      <div class="chips">${e.kind !== 'load' && e.tempo && e.tempo !== '-' ? `<span class="chip">${esc(e.tempo)}</span>` : ''}
+        ${e.speed && !(e.kind === 'load' && e.sets.some(st => st.speed)) ? `<span class="chip speed">${esc(speedText(e.speed))}</span>` : ''}
         ${e.video ? `<a class="chip" href="${esc(e.video)}" target="_blank" rel="noopener">▶ Video</a>` : ''}</div>
       </div>${rt ? '<span class="open">Open ›</span>' : ''}</div>`;
     if (e.kind === 'load') {
       const mx = maxFor(e.lift);
-      h += `<table class="sets">` + e.sets.map((st, n) => {
+      const tps = setTempos(e.tempo, e.sets.length), hasT = tps.some(Boolean), hasS = e.sets.some(st => st.speed);
+      const metric = ((e.speed || '').match(/^\s*(MV|PV)\b/i) || [, 'm/s'])[1].toUpperCase();
+      h += `<table class="sets wide"><tr><th>Set</th><th>Reps</th>${hasT ? '<th>Tempo</th>' : ''}${hasS ? `<th>${esc(metric)}</th>` : ''}
+          <th class="r">%</th><th class="r">Load</th></tr>` + e.sets.map((st, n) => {
         const w = weight(mx ? mx.lb : null, st.pct);
-        return `<tr><td class="n">Set ${n + 1}</td><td>${esc(st.reps)} ${String(st.reps).trim() === '1' ? 'rep' : 'reps'}</td>
+        return `<tr><td class="n">${n + 1}</td><td class="rp">${esc(repsText(st.reps))}</td>
+          ${hasT ? `<td class="tp">${esc(tps[n])}</td>` : ''}${hasS ? `<td class="sp">${st.speed ? esc(setSpeedText(st.speed)) : ''}</td>` : ''}
           <td class="pc">${esc(pctText(st.pct))}</td>
           <td class="lb">${w == null ? '<small>—</small>' : `${esc(w)} <small>lb</small>`}</td></tr>`;
       }).join('') + `</table>`;
